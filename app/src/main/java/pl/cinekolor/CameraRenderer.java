@@ -106,6 +106,8 @@ public class CameraRenderer implements GLSurfaceView.Renderer, SurfaceTexture.On
     private final FloatBuffer quad;
 
     private volatile int rotation = 90;
+    private int effRotation = 0;
+    private boolean effMirror = false;
     private volatile boolean mirror;
     private volatile int bufW = 1920, bufH = 1080;
     private volatile ByteBuffer pendingLut;
@@ -245,8 +247,15 @@ public class CameraRenderer implements GLSurfaceView.Renderer, SurfaceTexture.On
             uploadLut(lastLut, lastN);
         }
 
+        // Many phones already put the camera's rotation (and front-camera mirror) into the
+        // SurfaceTexture matrix. If so, we must not rotate again, or the picture ends up
+        // sideways and seems to "float" when the phone moves.
+        boolean matrixRotates = Math.abs(stMatrix[0]) < Math.abs(stMatrix[4]);
+        effRotation = matrixRotates ? 0 : rotation;
+        effMirror = !matrixRotates && mirror;
+
         // fit the picture inside the view
-        boolean side = rotation == 90 || rotation == 270;
+        boolean side = matrixRotates || rotation == 90 || rotation == 270;
         float dw = side ? bufH : bufW, dh = side ? bufW : bufH;
         float scale = Math.min(viewW / dw, viewH / dh);
         vpW = Math.round(dw * scale);
@@ -300,13 +309,17 @@ public class CameraRenderer implements GLSurfaceView.Renderer, SurfaceTexture.On
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTex);
         GLES20.glUniform1i(uLut, 1);
         GLES20.glUniformMatrix4fv(uSt, 1, false, stMatrix, 0);
-        GLES20.glUniform1i(uRot, rotation);
-        GLES20.glUniform1f(uMirror, mirror ? 1f : 0f);
+        GLES20.glUniform1i(uRot, effRotation);
+        GLES20.glUniform1f(uMirror, effMirror ? 1f : 0f);
         GLES20.glUniform1f(uN, lutN);
         GLES20.glUniform1f(uRaw, raw ? 1f : 0f);
         GLES20.glUniform1f(uHal, halation * Halation.GAIN);
         float rPx = Halation.radiusPx(Math.min(bufW, bufH), halationSize) * 1.25f;
-        GLES20.glUniform2f(uRadius, rPx / bufW, rPx / bufH);
+        if (effRotation == 0 && Math.abs(stMatrix[0]) < Math.abs(stMatrix[4])) {
+            GLES20.glUniform2f(uRadius, rPx / bufH, rPx / bufW);   // round glow on rotated buffers
+        } else {
+            GLES20.glUniform2f(uRadius, rPx / bufW, rPx / bufH);
+        }
         GLES20.glEnableVertexAttribArray(aPos);
         GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, quad);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
