@@ -4,6 +4,7 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
@@ -17,12 +18,14 @@ import android.os.Looper;
 import android.util.Size;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.OrientationEventListener;
 import android.view.Surface;
 import android.view.View;
 import android.view.WindowManager;
-import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -58,16 +61,26 @@ import androidx.media3.transformer.Transformer;
 import com.google.common.util.concurrent.ListenableFuture;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** Live camera: set the colours while looking at the picture, lock them, then film or shoot. */
+/**
+ * Live camera in a "pro camera" style (dark HUD with tappable values on top,
+ * tool bar and big record button at the bottom).
+ * Set the look while watching the picture, lock it, then film or shoot.
+ * Follows how the phone is held: landscape clips are saved landscape.
+ */
 @UnstableApi
 public class CameraActivity extends ComponentActivity {
 
     private static final int RED = 0xFFE5383B;
+    private static final int ORANGE = GradePanel.ORANGE;
+    private static final int HUD_BG = 0xB3000000;
+    private static final int GREY = 0xFF9A9AA2;
 
     private GLSurfaceView glView;
     private CameraRenderer renderer;
@@ -78,7 +91,8 @@ public class CameraActivity extends ComponentActivity {
     private boolean backCamera = true;
     private boolean locked;
     private boolean saving;
-    private boolean panelOpen = true;
+    private int openTool = -1;          // which bottom tool has its panel open
+    private String quickKey;            // which HUD value has its quick slider open
 
     private SurfaceTexture surfaceTexture;
     private ProcessCameraProvider provider;
@@ -90,15 +104,32 @@ public class CameraActivity extends ComponentActivity {
     private boolean lastRawVideo;
     private Transformer transformer;
 
-    private TextView status, busy;
+    // orientation
+    private OrientationEventListener orientationListener;
+    private int targetRotation = Surface.ROTATION_0;
+    private float iconRotation = 0;
+    private final List<View> rotatingViews = new ArrayList<>();
+
+    // views
+    private LinearLayout hudRow;
+    private LinearLayout quickBar;
+    private TextView quickLabel, quickValue;
+    private SeekBar quickSeek;
+    private TextView recBadge, busy, lockHint;
     private View shutter;
-    private Button lockBtn, adjustBtn, videoBtn, photoBtn, editLastBtn, flipBtn;
+    private TextView lockBtn, modeBtn, editBtn, flipBtn;
+    private final List<TextView> toolButtons = new ArrayList<>();
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final ExecutorService lutWorker = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private Executor mainExec;
     private boolean lutBusy, lutDirty;
+
+    private static final String[] TOOL_NAMES = {"STYLE", "OBRAZ", "BALANS", "KOŁA", "KOLOR 👆", "EFEKTY"};
+    private static final int[] TOOL_TABS = {
+            GradePanel.TAB_STYLE, GradePanel.TAB_LIGHT, GradePanel.TAB_COLOR,
+            GradePanel.TAB_WHEEL, GradePanel.TAB_PICK, GradePanel.TAB_FX};
 
     private final ActivityResultLauncher<String[]> permLauncher = registerForActivityResult(
             new ActivityResultContracts.RequestMultiplePermissions(), res -> {
@@ -118,6 +149,9 @@ public class CameraActivity extends ComponentActivity {
         buildUi();
         gradeChanged();
         updateUi();
+        orientationListener = new OrientationEventListener(this) {
+            @Override public void onOrientationChanged(int o) { onDeviceOrientation(o); }
+        };
         if (!hasCamera()) {
             permLauncher.launch(new String[] {Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO});
         }
@@ -140,17 +174,23 @@ public class CameraActivity extends ComponentActivity {
         return d;
     }
 
-    private Button button(String text, int color) {
-        Button btn = new Button(this);
-        btn.setText(text);
-        btn.setAllCaps(false);
-        btn.setTextSize(14);
-        btn.setTextColor(Color.WHITE);
-        btn.setBackground(rounded(color, 14));
-        btn.setMinHeight(0);
-        btn.setMinimumHeight(0);
-        btn.setPadding(dp(14), dp(9), dp(14), dp(9));
-        return btn;
+    private TextView label(String text, float size, int color, boolean mono) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(size);
+        t.setTextColor(color);
+        if (mono) t.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+        return t;
+    }
+
+    /** Round-ish dark button with small text, like pro camera apps. */
+    private TextView iconButton(String text) {
+        TextView t = label(text, 12, Color.WHITE, true);
+        t.setGravity(Gravity.CENTER);
+        t.setBackground(rounded(0xCC1A1A1F, 14));
+        t.setPadding(dp(4), dp(4), dp(4), dp(4));
+        rotatingViews.add(t);
+        return t;
     }
 
     // ------------------------------------------------------------------ UI
@@ -174,79 +214,140 @@ public class CameraActivity extends ComponentActivity {
         });
         root.addView(glView, new FrameLayout.LayoutParams(-1, -1));
 
-        // top bar
+        // ---------- top: HUD with tappable values
         LinearLayout top = new LinearLayout(this);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(dp(10), dp(12), dp(10), dp(8));
-        Button close = button("✕", 0x99000000);
+        top.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout hudBar = new LinearLayout(this);
+        hudBar.setGravity(Gravity.CENTER_VERTICAL);
+        hudBar.setBackgroundColor(HUD_BG);
+        hudBar.setPadding(dp(6), dp(26), dp(6), dp(6));
+        TextView close = iconButton("✕");
         close.setOnClickListener(v -> finish());
-        top.addView(close);
-        status = new TextView(this);
-        status.setTextColor(Color.WHITE);
-        status.setTextSize(15);
-        status.setTypeface(Typeface.DEFAULT_BOLD);
-        status.setGravity(Gravity.CENTER);
-        top.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
-        flipBtn = button("⟲ Kamera", 0x99000000);
+        hudBar.addView(close, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        hudRow = new LinearLayout(this);
+        hudRow.setGravity(Gravity.CENTER_VERTICAL);
+        hs.addView(hudRow);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(0, -2, 1);
+        hlp.leftMargin = dp(6);
+        hudBar.addView(hs, hlp);
+        top.addView(hudBar);
+
+        // quick slider (opens under the HUD when a value is tapped)
+        quickBar = new LinearLayout(this);
+        quickBar.setGravity(Gravity.CENTER_VERTICAL);
+        quickBar.setBackgroundColor(0xD9000000);
+        quickBar.setPadding(dp(14), dp(6), dp(8), dp(6));
+        quickLabel = label("", 12, GREY, true);
+        quickBar.addView(quickLabel, new LinearLayout.LayoutParams(dp(84), -2));
+        quickSeek = new SeekBar(this);
+        quickSeek.setMax(200);
+        quickSeek.setProgressTintList(ColorStateList.valueOf(ORANGE));
+        quickSeek.setThumbTintList(ColorStateList.valueOf(ORANGE));
+        quickBar.addView(quickSeek, new LinearLayout.LayoutParams(0, -2, 1));
+        quickValue = label("", 14, ORANGE, true);
+        quickValue.setGravity(Gravity.END);
+        quickBar.addView(quickValue, new LinearLayout.LayoutParams(dp(50), -2));
+        TextView qClose = label("  ✕", 16, Color.WHITE, true);
+        qClose.setOnClickListener(v -> { quickKey = null; updateUi(); });
+        quickBar.addView(qClose);
+        quickSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
+                if (!fromUser || quickKey == null) return;
+                float[] r = range(quickKey);
+                float v = r[0] + (r[1] - r[0]) * p / 200f;
+                if (Math.abs(v - r[2]) < 0.025f * (r[1] - r[0])) v = r[2];
+                setValue(quickKey, v);
+                quickValue.setText(fmtKey(quickKey));
+                gradeChanged();
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) {}
+            @Override public void onStopTrackingTouch(SeekBar s) {}
+        });
+        top.addView(quickBar);
+
+        recBadge = label("", 15, Color.WHITE, true);
+        recBadge.setBackground(rounded(RED, 8));
+        recBadge.setPadding(dp(12), dp(4), dp(12), dp(4));
+        LinearLayout.LayoutParams rb = new LinearLayout.LayoutParams(-2, -2);
+        rb.gravity = Gravity.CENTER_HORIZONTAL;
+        rb.topMargin = dp(8);
+        top.addView(recBadge, rb);
+
+        lockHint = label("🔒 ZABLOKOWANE", 12, ORANGE, true);
+        lockHint.setBackground(rounded(0xB3000000, 8));
+        lockHint.setPadding(dp(10), dp(4), dp(10), dp(4));
+        LinearLayout.LayoutParams lh = new LinearLayout.LayoutParams(-2, -2);
+        lh.gravity = Gravity.CENTER_HORIZONTAL;
+        lh.topMargin = dp(8);
+        top.addView(lockHint, lh);
+
+        root.addView(top, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+
+        // ---------- bottom: panel, tool bar, controls
+        LinearLayout bottom = new LinearLayout(this);
+        bottom.setOrientation(LinearLayout.VERTICAL);
+
+        gradePanel = new GradePanel(this, grade, () -> { gradeChanged(); refreshHud(); });
+        gradePanel.setTabsVisible(false);
+        gradePanel.setBackgroundColor(0xE60E0E12);
+        bottom.addView(gradePanel);
+
+        LinearLayout tools = new LinearLayout(this);
+        tools.setBackgroundColor(HUD_BG);
+        tools.setPadding(dp(4), dp(6), dp(4), dp(6));
+        for (int i = 0; i < TOOL_NAMES.length; i++) {
+            final int idx = i;
+            TextView t = label(TOOL_NAMES[i], 11, Color.WHITE, true);
+            t.setGravity(Gravity.CENTER);
+            t.setPadding(0, dp(8), 0, dp(8));
+            t.setOnClickListener(v -> toggleTool(idx));
+            tools.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+            toolButtons.add(t);
+        }
+        bottom.addView(tools);
+
+        LinearLayout controls = new LinearLayout(this);
+        controls.setGravity(Gravity.CENTER_VERTICAL);
+        controls.setBackgroundColor(0xF2000000);
+        controls.setPadding(dp(12), dp(12), dp(12), dp(22));
+
+        editBtn = iconButton("EDYTUJ\nOSTATNIE");
+        editBtn.setTextSize(10);
+        editBtn.setOnClickListener(v -> editLast());
+        controls.addView(editBtn, new LinearLayout.LayoutParams(dp(64), dp(56)));
+        flipBtn = iconButton("⟲\nKAMERA");
+        flipBtn.setTextSize(10);
         flipBtn.setOnClickListener(v -> {
             if (recording != null) return;
             backCamera = !backCamera;
             bindCamera();
         });
-        top.addView(flipBtn);
-        root.addView(top, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
-
-        // bottom sheet
-        LinearLayout bottom = new LinearLayout(this);
-        bottom.setOrientation(LinearLayout.VERTICAL);
-        bottom.setBackgroundColor(0xD90E0E12);
-        bottom.setPadding(0, dp(4), 0, dp(12));
-
-        gradePanel = new GradePanel(this, grade, this::gradeChanged);
-        bottom.addView(gradePanel);
-
-        LinearLayout controls = new LinearLayout(this);
-        controls.setGravity(Gravity.CENTER_VERTICAL);
-        controls.setPadding(dp(14), dp(8), dp(14), dp(4));
-        adjustBtn = button("⚙ Ustaw", GradePanel.CARD);
-        adjustBtn.setOnClickListener(v -> {
-            if (locked) return;
-            panelOpen = !panelOpen;
-            updateUi();
-        });
-        controls.addView(adjustBtn, new LinearLayout.LayoutParams(dp(110), -2));
+        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(dp(56), dp(56));
+        flp.leftMargin = dp(8);
+        controls.addView(flipBtn, flp);
         controls.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
         shutter = new View(this);
         shutter.setOnClickListener(v -> onShutter());
-        controls.addView(shutter, new LinearLayout.LayoutParams(dp(76), dp(76)));
+        controls.addView(shutter, new LinearLayout.LayoutParams(dp(78), dp(78)));
         controls.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-        lockBtn = button("🔓 Zablokuj", GradePanel.CARD);
+        lockBtn = iconButton("🔓\nLOCK");
+        lockBtn.setTextSize(11);
         lockBtn.setOnClickListener(v -> toggleLock());
-        controls.addView(lockBtn, new LinearLayout.LayoutParams(dp(110), -2));
+        controls.addView(lockBtn, new LinearLayout.LayoutParams(dp(56), dp(56)));
+        modeBtn = iconButton("");
+        modeBtn.setTextSize(10);
+        modeBtn.setOnClickListener(v -> setMode(!videoMode));
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(dp(64), dp(56));
+        mlp.leftMargin = dp(8);
+        controls.addView(modeBtn, mlp);
         bottom.addView(controls);
-
-        LinearLayout modes = new LinearLayout(this);
-        modes.setGravity(Gravity.CENTER);
-        modes.setPadding(dp(14), dp(6), dp(14), 0);
-        videoBtn = button("Wideo", GradePanel.CARD);
-        videoBtn.setOnClickListener(v -> setMode(true));
-        photoBtn = button("Zdjęcie", GradePanel.CARD);
-        photoBtn.setOnClickListener(v -> setMode(false));
-        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-2, -2);
-        mlp.rightMargin = dp(8);
-        modes.addView(videoBtn, mlp);
-        modes.addView(photoBtn, mlp);
-        editLastBtn = button("✎ Edytuj ostatnie", 0xFF3A3A44);
-        editLastBtn.setVisibility(View.GONE);
-        editLastBtn.setOnClickListener(v -> editLast());
-        modes.addView(editLastBtn);
-        bottom.addView(modes);
 
         root.addView(bottom, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
 
-        busy = new TextView(this);
-        busy.setTextColor(Color.WHITE);
-        busy.setTextSize(16);
+        busy = label("", 16, Color.WHITE, false);
         busy.setGravity(Gravity.CENTER);
         busy.setBackground(rounded(0xCC000000, 14));
         busy.setPadding(dp(20), dp(14), dp(20), dp(14));
@@ -254,37 +355,140 @@ public class CameraActivity extends ComponentActivity {
         root.addView(busy, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
 
         setContentView(root);
+        refreshHud();
+    }
+
+    // ---------- HUD values
+
+    private static final String[] HUD_KEYS = {"STYL", "EV", "KONTRAST", "TEMP", "ODCIEŃ", "NASYC", "CIENIE", "ŚWIATŁA", "HALACJA"};
+
+    /** min, max, default */
+    private float[] range(String key) {
+        if ("HALACJA".equals(key)) return new float[] {0, 1, 0};
+        return new float[] {-1, 1, 0};
+    }
+
+    private float getValue(String key) {
+        switch (key) {
+            case "EV": return grade.exposure;
+            case "KONTRAST": return grade.contrast;
+            case "TEMP": return grade.temperature;
+            case "ODCIEŃ": return grade.tint;
+            case "NASYC": return grade.saturation;
+            case "CIENIE": return grade.shadows;
+            case "ŚWIATŁA": return grade.highlights;
+            case "HALACJA": return grade.halation;
+            default: return 0;
+        }
+    }
+
+    private void setValue(String key, float v) {
+        switch (key) {
+            case "EV": grade.exposure = v; break;
+            case "KONTRAST": grade.contrast = v; break;
+            case "TEMP": grade.temperature = v; break;
+            case "ODCIEŃ": grade.tint = v; break;
+            case "NASYC": grade.saturation = v; break;
+            case "CIENIE": grade.shadows = v; break;
+            case "ŚWIATŁA": grade.highlights = v; break;
+            case "HALACJA": grade.halation = v; break;
+            default: break;
+        }
+        refreshHud();
+    }
+
+    private String fmtKey(String key) {
+        float v = getValue(key);
+        if ("EV".equals(key)) return String.format(Locale.US, "%+.1f", v * 1.5f);
+        if ("TEMP".equals(key)) {
+            // show a camera-like kelvin number: 5600K neutral, warmer = higher
+            int k = Math.round((5600 + v * 2400) / 50f) * 50;
+            return k + "K";
+        }
+        int i = Math.round(v * 100);
+        if (range(key)[0] < 0 && i > 0) return "+" + i;
+        return String.valueOf(i);
+    }
+
+    private void refreshHud() {
+        if (hudRow == null) return;
+        hudRow.removeAllViews();
+        for (String key : HUD_KEYS) {
+            LinearLayout chip = new LinearLayout(this);
+            chip.setOrientation(LinearLayout.VERTICAL);
+            chip.setPadding(dp(10), dp(2), dp(10), dp(2));
+            boolean active = key.equals(quickKey) || ("STYL".equals(key) && openTool == 0);
+            if (active) chip.setBackground(rounded(0x33FF8A3D, 6));
+            TextView k = label(key, 9, GREY, true);
+            String val = "STYL".equals(key) ? Presets.NAMES[gradePanel == null ? 0 : gradePanel.presetIndex].toUpperCase(Locale.ROOT)
+                    : fmtKey(key);
+            boolean changed = !"STYL".equals(key) && Math.abs(getValue(key) - range(key)[2]) > 0.001f;
+            TextView v = label(val, 14, active || changed ? ORANGE : Color.WHITE, true);
+            chip.addView(k);
+            chip.addView(v);
+            chip.setOnClickListener(x -> onHudTap(key));
+            hudRow.addView(chip);
+        }
+    }
+
+    private void onHudTap(String key) {
+        if (locked) { lockedToast(); return; }
+        if (recording != null) return;
+        if ("STYL".equals(key)) { toggleTool(0); return; }
+        quickKey = key.equals(quickKey) ? null : key;
+        if (quickKey != null) {
+            float[] r = range(key);
+            quickLabel.setText(key);
+            quickSeek.setProgress(Math.round((getValue(key) - r[0]) / (r[1] - r[0]) * 200));
+            quickValue.setText(fmtKey(key));
+        }
+        updateUi();
+    }
+
+    private void toggleTool(int i) {
+        if (locked) { lockedToast(); return; }
+        if (recording != null) return;
+        openTool = openTool == i ? -1 : i;
+        if (openTool >= 0) gradePanel.showTab(TOOL_TABS[openTool]);
+        updateUi();
+    }
+
+    private void lockedToast() {
+        Toast.makeText(this, "Ustawienia są zablokowane – naciśnij 🔒 LOCK, żeby odblokować", Toast.LENGTH_SHORT).show();
     }
 
     private void updateUi() {
-        gradePanel.setVisibility(panelOpen && !locked && recording == null ? View.VISIBLE : View.GONE);
-        adjustBtn.setText(panelOpen ? "⚙ Schowaj" : "⚙ Ustaw");
-        adjustBtn.setAlpha(locked ? 0.35f : 1f);
-        lockBtn.setText(locked ? "🔒 Odblokuj" : "🔓 Zablokuj");
-        lockBtn.setBackground(rounded(locked ? GradePanel.ORANGE : GradePanel.CARD, 14));
-        videoBtn.setBackground(rounded(videoMode ? GradePanel.TEAL : GradePanel.CARD, 14));
-        photoBtn.setBackground(rounded(!videoMode ? GradePanel.TEAL : GradePanel.CARD, 14));
-        boolean busyRec = recording != null;
-        videoBtn.setEnabled(!busyRec);
-        photoBtn.setEnabled(!busyRec);
-        flipBtn.setAlpha(busyRec ? 0.35f : 1f);
+        boolean rec = recording != null;
+        gradePanel.setVisibility(openTool >= 0 && !locked && !rec ? View.VISIBLE : View.GONE);
+        quickBar.setVisibility(quickKey != null && !locked && !rec ? View.VISIBLE : View.GONE);
+        for (int i = 0; i < toolButtons.size(); i++) {
+            TextView t = toolButtons.get(i);
+            t.setTextColor(i == openTool ? ORANGE : (locked ? 0xFF555555 : Color.WHITE));
+        }
+        lockBtn.setText(locked ? "🔒\nLOCK" : "🔓\nLOCK");
+        lockBtn.setTextColor(locked ? Color.BLACK : Color.WHITE);
+        lockBtn.setBackground(rounded(locked ? ORANGE : 0xCC1A1A1F, 14));
+        lockHint.setVisibility(locked && !rec ? View.VISIBLE : View.GONE);
+        modeBtn.setText(videoMode ? "● WIDEO\n○ FOTO" : "○ WIDEO\n● FOTO");
+        modeBtn.setAlpha(rec ? 0.35f : 1f);
+        flipBtn.setAlpha(rec ? 0.35f : 1f);
+        editBtn.setVisibility(lastRaw != null ? View.VISIBLE : View.INVISIBLE);
+        recBadge.setVisibility(rec ? View.VISIBLE : View.GONE);
 
         GradientDrawable s = new GradientDrawable();
-        if (videoMode && busyRec) {
+        if (videoMode && rec) {
             s.setShape(GradientDrawable.RECTANGLE);
-            s.setCornerRadius(dp(10));
+            s.setCornerRadius(dp(12));
             s.setColor(RED);
-            s.setStroke(dp(5), Color.WHITE);
+            s.setStroke(dp(6), Color.WHITE);
         } else {
             s.setShape(GradientDrawable.OVAL);
             s.setColor(videoMode ? RED : Color.WHITE);
-            s.setStroke(dp(5), videoMode ? Color.WHITE : 0xFF888888);
+            s.setStroke(dp(6), videoMode ? Color.WHITE : 0xFF888888);
         }
         shutter.setBackground(s);
         shutter.setAlpha(saving ? 0.4f : 1f);
-        if (!busyRec) {
-            status.setText(locked ? "🔒 Kolory zablokowane" : (videoMode ? "Ustaw kolory, potem 🔒" : "Ustaw kolory, potem 🔒"));
-        }
+        refreshHud();
     }
 
     private void setMode(boolean video) {
@@ -297,11 +501,43 @@ public class CameraActivity extends ComponentActivity {
     private void toggleLock() {
         if (recording != null) return;
         locked = !locked;
+        if (locked) { openTool = -1; quickKey = null; }
         applyAeAwbLock(locked);
         updateUi();
         Toast.makeText(this, locked
                 ? "Zablokowane: kolory, ekspozycja i balans bieli się nie zmienią"
                 : "Odblokowane – możesz zmieniać ustawienia", Toast.LENGTH_SHORT).show();
+    }
+
+    // ------------------------------------------------------------------ orientation
+
+    private void onDeviceOrientation(int o) {
+        if (o == OrientationEventListener.ORIENTATION_UNKNOWN) return;
+        int snapped;
+        if (o >= 45 && o < 135) snapped = 90;
+        else if (o >= 135 && o < 225) snapped = 180;
+        else if (o >= 225 && o < 315) snapped = 270;
+        else snapped = 0;
+        int rot;
+        switch (snapped) {
+            case 90: rot = Surface.ROTATION_270; break;
+            case 180: rot = Surface.ROTATION_180; break;
+            case 270: rot = Surface.ROTATION_90; break;
+            default: rot = Surface.ROTATION_0; break;
+        }
+        // the orientation of a clip is fixed when recording starts
+        if (recording == null && rot != targetRotation) {
+            targetRotation = rot;
+            if (videoCapture != null) videoCapture.setTargetRotation(rot);
+            if (imageCapture != null) imageCapture.setTargetRotation(rot);
+        }
+        // turn the buttons so their text stays upright (shortest way round)
+        float want = -snapped;
+        float diff = ((want - iconRotation) % 360 + 540) % 360 - 180;
+        if (Math.abs(diff) > 1) {
+            iconRotation += diff;
+            for (View v : rotatingViews) v.animate().rotation(iconRotation).setDuration(250).start();
+        }
     }
 
     // ------------------------------------------------------------------ grade -> GPU
@@ -326,14 +562,13 @@ public class CameraActivity extends ComponentActivity {
 
     private void onPreviewTap(float x, float y) {
         if (locked || recording != null) return;
-        if (panelOpen && gradePanel.getTab() == GradePanel.TAB_PICK) {
+        if (openTool >= 0 && TOOL_TABS[openTool] == GradePanel.TAB_PICK) {
             renderer.requestPick(x, y, (rgb, nx, ny) -> {
                 gradePanel.addPick(rgb, nx, ny);
                 gradeChanged();
             });
             return;
         }
-        // otherwise: focus there
         if (camera == null) return;
         try {
             DisplayOrientedMeteringPointFactory f = new DisplayOrientedMeteringPointFactory(
@@ -383,12 +618,13 @@ public class CameraActivity extends ComponentActivity {
                     .setQualitySelector(QualitySelector.from(Quality.FHD,
                             FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD)))
                     .build();
-            videoCapture = VideoCapture.withOutput(rec);
+            videoCapture = new VideoCapture.Builder<>(rec).setTargetRotation(targetRotation).build();
             imageCapture = null;
             second = videoCapture;
         } else {
             imageCapture = new ImageCapture.Builder()
                     .setTargetAspectRatio(ratio)
+                    .setTargetRotation(targetRotation)
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                     .build();
             videoCapture = null;
@@ -435,6 +671,9 @@ public class CameraActivity extends ComponentActivity {
     @SuppressLint("MissingPermission")
     private void startRecording() {
         if (videoCapture == null) return;
+        openTool = -1;
+        quickKey = null;
+        videoCapture.setTargetRotation(targetRotation);
         File f = new File(getCacheDir(), "nagranie_" + System.currentTimeMillis() + ".mp4");
         FileOutputOptions opts = new FileOutputOptions.Builder(f).build();
         PendingRecording pr = videoCapture.getOutput().prepareRecording(this, opts);
@@ -442,7 +681,7 @@ public class CameraActivity extends ComponentActivity {
         recording = pr.start(mainExec, ev -> {
             if (ev instanceof VideoRecordEvent.Status) {
                 long s = ev.getRecordingStats().getRecordedDurationNanos() / 1_000_000_000L;
-                status.setText(String.format(Locale.US, "● REC %02d:%02d", s / 60, s % 60));
+                recBadge.setText(String.format(Locale.US, "● REC  %02d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60));
             } else if (ev instanceof VideoRecordEvent.Finalize) {
                 recording = null;
                 updateUi();
@@ -450,12 +689,13 @@ public class CameraActivity extends ComponentActivity {
                 else Toast.makeText(this, "Nagranie się nie udało", Toast.LENGTH_LONG).show();
             }
         });
-        status.setText("● REC 00:00");
+        recBadge.setText("● REC  00:00:00");
         updateUi();
     }
 
     private void takePhoto() {
         if (imageCapture == null) return;
+        imageCapture.setTargetRotation(targetRotation);
         File f = new File(getCacheDir(), "zdjecie_" + System.currentTimeMillis() + ".jpg");
         ImageCapture.Metadata md = new ImageCapture.Metadata();
         md.setReversedHorizontal(!backCamera);
@@ -474,7 +714,6 @@ public class CameraActivity extends ComponentActivity {
     private void onCaptured(File f, boolean isVideo) {
         lastRaw = f;
         lastRawVideo = isVideo;
-        editLastBtn.setVisibility(View.VISIBLE);
         saving = true;
         updateUi();
         busy.setText(isVideo ? "Nakładam kolory na film…" : "Zapisywanie zdjęcia…");
@@ -515,13 +754,13 @@ public class CameraActivity extends ComponentActivity {
     protected void onResume() {
         super.onResume();
         glView.onResume();
+        if (orientationListener.canDetectOrientation()) orientationListener.enable();
     }
 
     @Override
     protected void onPause() {
-        if (recording != null) {
-            recording.stop();
-        }
+        orientationListener.disable();
+        if (recording != null) recording.stop();
         if (provider != null) provider.unbindAll();
         camera = null;
         glView.onPause();

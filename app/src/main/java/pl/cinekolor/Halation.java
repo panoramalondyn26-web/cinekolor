@@ -7,14 +7,17 @@ package pl.cinekolor;
  */
 public final class Halation {
 
-    public static final float THRESHOLD = 0.62f;
-    public static final float[] COLOR = {1.0f, 0.32f, 0.12f};
+    public static final float THRESHOLD = 0.50f;
+    public static final float THRESHOLD_HI = 0.95f;
+    /** overall strength multiplier, shared with the GPU versions */
+    public static final float GAIN = 3.2f;
+    public static final float[] COLOR = {1.0f, 0.30f, 0.10f};
 
     private Halation() {}
 
     /** Glow radius in pixels for a picture whose shorter side is minSide. */
     public static float radiusPx(int minSide, float size) {
-        return minSide * (0.006f + 0.03f * size);
+        return minSide * (0.010f + 0.050f * size);
     }
 
     public static void apply(int[] px, int w, int h, float amount, float size) {
@@ -31,7 +34,7 @@ public final class Halation {
             for (int x = 0; x < w; x++) {
                 int p = px[y * w + x];
                 float l = (0.2126f * ((p >> 16) & 255) + 0.7152f * ((p >> 8) & 255) + 0.0722f * (p & 255)) / 255f;
-                float t = (l - THRESHOLD) / (1f - THRESHOLD);
+                float t = (l - THRESHOLD) / (THRESHOLD_HI - THRESHOLD);
                 if (t < 0) t = 0; else if (t > 1) t = 1;
                 int i = sy * sw + x / ds;
                 map[i] += t * t * (3 - 2 * t);
@@ -49,7 +52,7 @@ public final class Halation {
         }
 
         // 3. add the coloured glow (screen blend)
-        float k = amount * 1.8f;
+        float k = amount * GAIN;
         for (int y = 0; y < h; y++) {
             float fy = (y + 0.5f) / ds - 0.5f;
             int y0 = Math.max(0, Math.min(sh - 1, (int) Math.floor(fy)));

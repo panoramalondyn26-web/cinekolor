@@ -29,6 +29,7 @@ public class GradePanel extends LinearLayout {
     private final Grade grade;
     private final Listener listener;
     private final LinearLayout panel;
+    private View tabBar;
     private final List<Button> tabButtons = new ArrayList<>();
     public int presetIndex = 0;
     private int wheelIndex = 1;
@@ -58,6 +59,7 @@ public class GradePanel extends LinearLayout {
             tabButtons.add(t);
         }
         hs.addView(tabs);
+        tabBar = hs;
         addView(hs);
 
         ScrollView sv = new ScrollView(c);
@@ -70,6 +72,11 @@ public class GradePanel extends LinearLayout {
     }
 
     public int getTab() { return tab; }
+
+    public void setTabsVisible(boolean v) { tabBar.setVisibility(v ? VISIBLE : GONE); }
+
+    /** Rebuilds the current tab (e.g. after a value changed elsewhere). */
+    public void refresh() { showTab(tab); }
 
     private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 
@@ -246,7 +253,7 @@ public class GradePanel extends LinearLayout {
         }
         hs.addView(row);
         panel.addView(hs);
-        hint("Wybierz styl i patrz na obraz. Potem dopracuj w innych zakładkach i naciśnij 🔒, żeby zablokować.");
+        hint(Presets.INFO[presetIndex] + "\nPotem dopracuj w innych zakładkach i naciśnij 🔒, żeby zablokować.");
     }
 
     private void buildWheel() {

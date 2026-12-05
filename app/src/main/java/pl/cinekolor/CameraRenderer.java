@@ -70,7 +70,7 @@ public class CameraRenderer implements GLSurfaceView.Renderer, SurfaceTexture.On
             + "}\n"
             + "float bright(vec2 uv) {\n"
             + "  vec3 c = texture2D(uCam, uv).rgb;\n"
-            + "  return smoothstep(" + Halation.THRESHOLD + ", 1.0, dot(c, vec3(0.2126, 0.7152, 0.0722)));\n"
+            + "  return smoothstep(" + Halation.THRESHOLD + ", " + Halation.THRESHOLD_HI + ", dot(c, vec3(0.2126, 0.7152, 0.0722)));\n"
             + "}\n"
             + "void main() {\n"
             + "  vec2 uv = srcCoord(vDisp);\n"
@@ -80,11 +80,11 @@ public class CameraRenderer implements GLSurfaceView.Renderer, SurfaceTexture.On
             + "  if (uHal > 0.001) {\n"
             + "    float sum = bright(uv);\n"
             + "    float wsum = 1.0;\n"
-            + "    for (int ring = 1; ring <= 3; ring++) {\n"
-            + "      float rr = float(ring) / 3.0;\n"
+            + "    for (int ring = 1; ring <= 4; ring++) {\n"
+            + "      float rr = float(ring) / 4.0;\n"
             + "      float w = exp(-rr * rr * 2.2);\n"
-            + "      for (int k = 0; k < 12; k++) {\n"
-            + "        float a = (float(k) + 0.5 * float(ring)) * 0.5235988;\n"
+            + "      for (int k = 0; k < 16; k++) {\n"
+            + "        float a = (float(k) + 0.5 * float(ring)) * 0.3926991;\n"
             + "        sum += bright(uv + vec2(cos(a), sin(a)) * uRadius * rr) * w;\n"
             + "        wsum += w;\n"
             + "      }\n"
@@ -304,8 +304,8 @@ public class CameraRenderer implements GLSurfaceView.Renderer, SurfaceTexture.On
         GLES20.glUniform1f(uMirror, mirror ? 1f : 0f);
         GLES20.glUniform1f(uN, lutN);
         GLES20.glUniform1f(uRaw, raw ? 1f : 0f);
-        GLES20.glUniform1f(uHal, halation * 1.8f * 1.4f);
-        float rPx = Halation.radiusPx(Math.min(bufW, bufH), halationSize) * 2.2f;
+        GLES20.glUniform1f(uHal, halation * Halation.GAIN);
+        float rPx = Halation.radiusPx(Math.min(bufW, bufH), halationSize) * 1.25f;
         GLES20.glUniform2f(uRadius, rPx / bufW, rPx / bufH);
         GLES20.glEnableVertexAttribArray(aPos);
         GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, quad);

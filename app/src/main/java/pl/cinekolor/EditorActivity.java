@@ -296,8 +296,38 @@ public class EditorActivity extends Activity {
     }
 
     private Bitmap grabFrame(long us) {
-        Bitmap bm = retriever.getScaledFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST, PREVIEW_MAX, PREVIEW_MAX);
+        Bitmap bm = retriever.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST);
         if (bm == null) bm = retriever.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+        if (bm == null) return null;
+        // make sure the frame is upright and keeps its real proportions
+        int rot = 0;
+        try {
+            String r = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
+            if (r != null) rot = Integer.parseInt(r);
+        } catch (Exception ignored) {}
+        String vw = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH);
+        String vh = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT);
+        if (vw != null && vh != null) {
+            int w = Integer.parseInt(vw), h = Integer.parseInt(vh);
+            boolean side = rot == 90 || rot == 270;
+            int uw = side ? h : w, uh = side ? w : h;           // upright size
+            boolean frameLandscape = bm.getWidth() >= bm.getHeight();
+            boolean shouldLandscape = uw >= uh;
+            if (frameLandscape != shouldLandscape && rot != 0) {
+                android.graphics.Matrix m = new android.graphics.Matrix();
+                m.postRotate(rot);
+                Bitmap r2 = Bitmap.createBitmap(bm, 0, 0, bm.getWidth(), bm.getHeight(), m, true);
+                if (r2 != bm) bm.recycle();
+                bm = r2;
+            }
+        }
+        int m = Math.max(bm.getWidth(), bm.getHeight());
+        if (m > PREVIEW_MAX) {
+            float k = PREVIEW_MAX / (float) m;
+            Bitmap s2 = Bitmap.createScaledBitmap(bm, Math.round(bm.getWidth() * k), Math.round(bm.getHeight() * k), true);
+            if (s2 != bm) bm.recycle();
+            bm = s2;
+        }
         return toArgb(bm);
     }
 

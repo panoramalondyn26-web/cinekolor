@@ -48,17 +48,17 @@ public final class HalationEffect implements GlEffect {
             + "float bright(vec2 uv) {\n"
             + "  vec3 c = texture2D(uTexSampler, uv).rgb;\n"
             + "  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));\n"
-            + "  return smoothstep(" + Halation.THRESHOLD + ", 1.0, l);\n"
+            + "  return smoothstep(" + Halation.THRESHOLD + ", " + Halation.THRESHOLD_HI + ", l);\n"
             + "}\n"
             + "void main() {\n"
             + "  vec4 base = texture2D(uTexSampler, vTexSamplingCoord);\n"
             + "  float sum = bright(vTexSamplingCoord);\n"
             + "  float wsum = 1.0;\n"
-            + "  for (int ring = 1; ring <= 3; ring++) {\n"
-            + "    float rr = float(ring) / 3.0;\n"
+            + "  for (int ring = 1; ring <= 4; ring++) {\n"
+            + "    float rr = float(ring) / 4.0;\n"
             + "    float w = exp(-rr * rr * 2.2);\n"
-            + "    for (int k = 0; k < 12; k++) {\n"
-            + "      float a = (float(k) + 0.5 * float(ring)) * 0.5235988;\n"
+            + "    for (int k = 0; k < 16; k++) {\n"
+            + "      float a = (float(k) + 0.5 * float(ring)) * 0.3926991;\n"
             + "      vec2 off = vec2(cos(a), sin(a)) * uRadius * rr;\n"
             + "      sum += bright(vTexSamplingCoord + off) * w;\n"
             + "      wsum += w;\n"
@@ -93,10 +93,10 @@ public final class HalationEffect implements GlEffect {
         @Override
         public Size configure(int inputWidth, int inputHeight) {
             // a 3x wider sampling radius than the photo blur: the photo uses ~3 box passes
-            float rPx = Halation.radiusPx(Math.min(inputWidth, inputHeight), size) * 2.2f;
+            float rPx = Halation.radiusPx(Math.min(inputWidth, inputHeight), size) * 1.25f;
             glProgram.setFloatsUniform("uRadius", new float[] {rPx / inputWidth, rPx / inputHeight});
             // photo version averages over a larger area, so boost a bit here
-            glProgram.setFloatUniform("uAmount", amount * 1.8f * 1.4f);
+            glProgram.setFloatUniform("uAmount", amount * Halation.GAIN);
             return new Size(inputWidth, inputHeight);
         }
 
