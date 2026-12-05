@@ -80,7 +80,7 @@ public class EditorActivity extends Activity {
 
     private Uri uri;
     private boolean video;
-    private final Grade grade = new Grade();
+    private Grade grade = new Grade();
     private int presetIndex = 0;
     private int wheelIndex = 1;
     private int selectedPick = -1;
@@ -117,6 +117,9 @@ public class EditorActivity extends Activity {
         super.onCreate(b);
         uri = getIntent().getData();
         video = getIntent().getBooleanExtra("video", false);
+        java.io.Serializable sg = getIntent().getSerializableExtra("grade");
+        if (sg instanceof Grade) grade = (Grade) sg;
+        presetIndex = getIntent().getIntExtra("preset", 0);
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
         buildUi();

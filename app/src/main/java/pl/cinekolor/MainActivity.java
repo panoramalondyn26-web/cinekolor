@@ -59,7 +59,7 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("Kinowe kolory w kilka ruchów.\nWybierz styl, przesuń kropkę albo stuknij w kolor na obrazie.");
+        sub.setText("Kinowe kolory na żywo w kamerze.\nUstaw wygląd, zablokuj 🔒 i nagrywaj.");
         sub.setTextSize(15);
         sub.setTextColor(0xFFAAAAAA);
         sub.setGravity(Gravity.CENTER);
@@ -120,17 +120,11 @@ public class MainActivity extends Activity {
     }
 
     private void capturePhoto() {
-        pendingUri = newCacheUri("zdjecie_" + System.currentTimeMillis() + ".jpg");
-        Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
-        withOutput(i, pendingUri);
-        start(i, REQ_PHOTO);
+        startActivity(new Intent(this, CameraActivity.class).putExtra("video", false));
     }
 
     private void captureVideo() {
-        pendingUri = newCacheUri("film_" + System.currentTimeMillis() + ".mp4");
-        Intent i = new Intent(MediaStore.ACTION_VIDEO_CAPTURE);
-        withOutput(i, pendingUri);
-        start(i, REQ_VIDEO);
+        startActivity(new Intent(this, CameraActivity.class).putExtra("video", true));
     }
 
     private void openGallery() {

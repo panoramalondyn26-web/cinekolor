@@ -9,10 +9,10 @@ import java.util.List;
  * The whole grade is baked into one 3D LUT, used both for the photo preview
  * and for video (Media3 SingleColorLut), so photo and video look the same.
  */
-public class Grade {
+public class Grade implements java.io.Serializable {
 
     /** One colour picked with a finger on the picture. */
-    public static class Pick {
+    public static class Pick implements java.io.Serializable {
         public float hue;          // 0..360, colour that was tapped
         public float nx, ny;       // where it was tapped (0..1 of the picture)
         public int color;          // tapped colour (ARGB) for the chip

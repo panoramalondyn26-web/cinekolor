@@ -49,7 +49,8 @@ public class ColorWheelView extends View {
     @Override
     protected void onMeasure(int wSpec, int hSpec) {
         int w = MeasureSpec.getSize(wSpec);
-        int size = Math.min(w, (int) dp(230));
+        int size = MeasureSpec.getMode(hSpec) == MeasureSpec.EXACTLY
+                ? MeasureSpec.getSize(hSpec) : Math.min(w, (int) dp(230));
         setMeasuredDimension(w, size);
     }
 
