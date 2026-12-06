@@ -22,6 +22,15 @@ public class CameraRenderer implements GLSurfaceView.Renderer, SurfaceTexture.On
 
     public interface ReadyListener { void onReady(SurfaceTexture st); }
     public interface PickListener { void onPicked(int rgb, float dispX, float dispY); }
+    public interface SnapshotListener { void onSnapshot(int[] px, int w, int h); }
+
+    private volatile SnapshotListener snapshotListener;
+
+    /** Grabs a small un-graded copy of the current picture (for thumbnails / AUTO / colour match). */
+    public void requestSnapshot(SnapshotListener l) {
+        snapshotListener = l;
+        view.requestRender();
+    }
 
     private static final String VERTEX =
             "attribute vec2 aPos;\n"
@@ -47,6 +56,9 @@ public class CameraRenderer implements GLSurfaceView.Renderer, SurfaceTexture.On
             + "uniform float uRaw;\n"
             + "uniform float uHal;\n"
             + "uniform vec2 uRadius;\n"
+            + "uniform float uGrain;\n"
+            + "uniform float uTime;\n"
+            + "float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }\n"
             + "varying vec2 vDisp;\n"
             + "vec2 srcCoord(vec2 d) {\n"
             + "  if (uMirror > 0.5) d.x = 1.0 - d.x;\n"
@@ -93,6 +105,12 @@ public class CameraRenderer implements GLSurfaceView.Renderer, SurfaceTexture.On
             + "    vec3 glow = h * vec3(" + Halation.COLOR[0] + ", " + Halation.COLOR[1] + ", " + Halation.COLOR[2] + ");\n"
             + "    g = g + (1.0 - g) * glow;\n"
             + "  }\n"
+            + "  if (uGrain > 0.001) {\n"
+            + "    vec2 q = gl_FragCoord.xy + vec2(uTime * 37.0, uTime * 17.0);\n"
+            + "    float n = (hash(q) + hash(q + vec2(5.3, 9.1)) - 1.0) * 2.45;\n"
+            + "    float l = dot(g, vec3(0.2126, 0.7152, 0.0722));\n"
+            + "    g = clamp(g + n * uGrain * (0.35 + 2.6 * l * (1.0 - l)), 0.0, 1.0);\n"
+            + "  }\n"
             + "  gl_FragColor = vec4(g, 1.0);\n"
             + "}\n";
 
@@ -101,7 +119,9 @@ public class CameraRenderer implements GLSurfaceView.Renderer, SurfaceTexture.On
     private final ReadyListener readyListener;
     private SurfaceTexture surfaceTexture;
     private int program, oesTex, lutTex;
-    private int aPos, uCam, uLut, uSt, uRot, uMirror, uN, uRaw, uHal, uRadius;
+    private int aPos, uCam, uLut, uSt, uRot, uMirror, uN, uRaw, uHal, uRadius, uGrain, uTime;
+    private volatile float grain;
+    private int frameNo;
     private final float[] stMatrix = new float[16];
     private final FloatBuffer quad;
 
@@ -135,6 +155,11 @@ public class CameraRenderer implements GLSurfaceView.Renderer, SurfaceTexture.On
     public void setRotation(int deg) { rotation = ((deg % 360) + 360) % 360; }
     public void setMirror(boolean m) { mirror = m; }
     public void setBufferSize(int w, int h) { bufW = w; bufH = h; }
+
+    public void setGrain(float g) {
+        grain = g;
+        view.requestRender();
+    }
 
     public void setHalation(float amount, float size) {
         halation = amount;
@@ -188,6 +213,8 @@ public class CameraRenderer implements GLSurfaceView.Renderer, SurfaceTexture.On
         uRaw = GLES20.glGetUniformLocation(program, "uRaw");
         uHal = GLES20.glGetUniformLocation(program, "uHal");
         uRadius = GLES20.glGetUniformLocation(program, "uRadius");
+        uGrain = GLES20.glGetUniformLocation(program, "uGrain");
+        uTime = GLES20.glGetUniformLocation(program, "uTime");
 
         int[] t = new int[2];
         GLES20.glGenTextures(2, t, 0);
@@ -287,6 +314,26 @@ public class CameraRenderer implements GLSurfaceView.Renderer, SurfaceTexture.On
             }
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
         }
+        SnapshotListener sl = snapshotListener;
+        if (sl != null && vpW > 0 && vpH > 0) {
+            snapshotListener = null;
+            draw(true);
+            ByteBuffer pix = ByteBuffer.allocateDirect(vpW * vpH * 4).order(ByteOrder.nativeOrder());
+            GLES20.glReadPixels(vpX, vpY, vpW, vpH, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pix);
+            int step = Math.max(1, Math.max(vpW, vpH) / 240);
+            final int sw = vpW / step, sh = vpH / step;
+            final int[] out = new int[sw * sh];
+            for (int y = 0; y < sh; y++) {
+                int srcRow = (vpH - 1 - y * step);           // GL rows go bottom-up
+                for (int x = 0; x < sw; x++) {
+                    int i = (srcRow * vpW + x * step) * 4;
+                    out[y * sw + x] = 0xFF000000 | ((pix.get(i) & 255) << 16)
+                            | ((pix.get(i + 1) & 255) << 8) | (pix.get(i + 2) & 255);
+                }
+            }
+            main.post(() -> sl.onSnapshot(out, sw, sh));
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+        }
         draw(false);
     }
 
@@ -314,6 +361,8 @@ public class CameraRenderer implements GLSurfaceView.Renderer, SurfaceTexture.On
         GLES20.glUniform1f(uN, lutN);
         GLES20.glUniform1f(uRaw, raw ? 1f : 0f);
         GLES20.glUniform1f(uHal, halation * Halation.GAIN);
+        GLES20.glUniform1f(uGrain, raw ? 0f : grain * Grade.GRAIN_AMP);
+        GLES20.glUniform1f(uTime, (float) ((frameNo++) % 997));
         float rPx = Halation.radiusPx(Math.min(bufW, bufH), halationSize) * 1.25f;
         if (effRotation == 0 && Math.abs(stMatrix[0]) < Math.abs(stMatrix[4])) {
             GLES20.glUniform2f(uRadius, rPx / bufH, rPx / bufW);   // round glow on rotated buffers

@@ -86,6 +86,10 @@ public class CameraActivity extends ComponentActivity {
     private CameraRenderer renderer;
     private final Grade grade = new Grade();
     private GradePanel gradePanel;
+    private SimplePanel simplePanel;
+    private boolean proMode;
+    private View hudScroll, toolsRow;
+    private boolean snapLoop;
 
     private boolean videoMode;
     private boolean backCamera = true;
@@ -131,6 +135,9 @@ public class CameraActivity extends ComponentActivity {
             GradePanel.TAB_STYLE, GradePanel.TAB_LIGHT, GradePanel.TAB_COLOR,
             GradePanel.TAB_WHEEL, GradePanel.TAB_PICK, GradePanel.TAB_FX};
 
+    private final ActivityResultLauncher<String> refLauncher = registerForActivityResult(
+            new ActivityResultContracts.GetContent(), uri -> { if (uri != null) loadReference(uri); });
+
     private final ActivityResultLauncher<String[]> permLauncher = registerForActivityResult(
             new ActivityResultContracts.RequestMultiplePermissions(), res -> {
                 if (hasCamera()) bindCamera();
@@ -147,6 +154,8 @@ public class CameraActivity extends ComponentActivity {
         videoMode = getIntent().getBooleanExtra("video", true);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         buildUi();
+        simplePanel.selectPreset(1);
+        gradePanel.presetIndex = 1;
         gradeChanged();
         updateUi();
         orientationListener = new OrientationEventListener(this) {
@@ -233,6 +242,7 @@ public class CameraActivity extends ComponentActivity {
         LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(0, -2, 1);
         hlp.leftMargin = dp(6);
         hudBar.addView(hs, hlp);
+        hudScroll = hs;
         top.addView(hudBar);
 
         // quick slider (opens under the HUD when a value is tapped)
@@ -290,6 +300,20 @@ public class CameraActivity extends ComponentActivity {
         LinearLayout bottom = new LinearLayout(this);
         bottom.setOrientation(LinearLayout.VERTICAL);
 
+        simplePanel = new SimplePanel(this, grade, new SimplePanel.Host() {
+            @Override public void onGradeChanged() {
+                gradePanel.presetIndex = Math.max(0, simplePanel.presetIndex);
+                gradeChanged();
+            }
+            @Override public void onPickReference() {
+                if (locked) { lockedToast(); return; }
+                refLauncher.launch("image/*");
+            }
+            @Override public void onOpenPro() { proMode = true; updateUi(); }
+        });
+        simplePanel.setBackgroundColor(0xE60E0E12);
+        bottom.addView(simplePanel);
+
         gradePanel = new GradePanel(this, grade, () -> { gradeChanged(); refreshHud(); });
         gradePanel.setTabsVisible(false);
         gradePanel.setBackgroundColor(0xE60E0E12);
@@ -298,6 +322,18 @@ public class CameraActivity extends ComponentActivity {
         LinearLayout tools = new LinearLayout(this);
         tools.setBackgroundColor(HUD_BG);
         tools.setPadding(dp(4), dp(6), dp(4), dp(6));
+        toolsRow = tools;
+        TextView simpleBtn = label("◀ PROSTY", 11, GradePanel.TEAL, true);
+        simpleBtn.setGravity(Gravity.CENTER);
+        simpleBtn.setPadding(dp(6), dp(8), dp(6), dp(8));
+        simpleBtn.setOnClickListener(v -> {
+            proMode = false;
+            openTool = -1;
+            quickKey = null;
+            simplePanel.refreshAll();
+            updateUi();
+        });
+        tools.addView(simpleBtn);
         for (int i = 0; i < TOOL_NAMES.length; i++) {
             final int idx = i;
             TextView t = label(TOOL_NAMES[i], 11, Color.WHITE, true);
@@ -459,8 +495,11 @@ public class CameraActivity extends ComponentActivity {
 
     private void updateUi() {
         boolean rec = recording != null;
-        gradePanel.setVisibility(openTool >= 0 && !locked && !rec ? View.VISIBLE : View.GONE);
-        quickBar.setVisibility(quickKey != null && !locked && !rec ? View.VISIBLE : View.GONE);
+        gradePanel.setVisibility(proMode && openTool >= 0 && !locked && !rec ? View.VISIBLE : View.GONE);
+        quickBar.setVisibility(proMode && quickKey != null && !locked && !rec ? View.VISIBLE : View.GONE);
+        simplePanel.setVisibility(!proMode && !locked && !rec ? View.VISIBLE : View.GONE);
+        toolsRow.setVisibility(proMode && !rec ? View.VISIBLE : View.GONE);
+        hudScroll.setVisibility(proMode ? View.VISIBLE : View.INVISIBLE);
         for (int i = 0; i < toolButtons.size(); i++) {
             TextView t = toolButtons.get(i);
             t.setTextColor(i == openTool ? ORANGE : (locked ? 0xFF555555 : Color.WHITE));
@@ -543,7 +582,9 @@ public class CameraActivity extends ComponentActivity {
     // ------------------------------------------------------------------ grade -> GPU
 
     private void gradeChanged() {
-        renderer.setHalation(grade.halation, grade.halationSize);
+        renderer.setHalation(grade.effectiveHalation(), grade.halationSize);
+        renderer.setGrain(grade.grain);
+        refreshHud();
         if (lutBusy) { lutDirty = true; return; }
         lutBusy = true;
         final Grade g = grade.copy();
@@ -562,7 +603,7 @@ public class CameraActivity extends ComponentActivity {
 
     private void onPreviewTap(float x, float y) {
         if (locked || recording != null) return;
-        if (openTool >= 0 && TOOL_TABS[openTool] == GradePanel.TAB_PICK) {
+        if (proMode && openTool >= 0 && TOOL_TABS[openTool] == GradePanel.TAB_PICK) {
             renderer.requestPick(x, y, (rgb, nx, ny) -> {
                 gradePanel.addPick(rgb, nx, ny);
                 gradeChanged();
@@ -748,6 +789,43 @@ public class CameraActivity extends ComponentActivity {
         startActivity(i);
     }
 
+    // ------------------------------------------------------------------ thumbnails / film still
+
+    private final Runnable snapTask = new Runnable() {
+        @Override public void run() {
+            if (!snapLoop) return;
+            if (camera != null && recording == null && !locked && !proMode && !saving) {
+                renderer.requestSnapshot((px, w, h) -> simplePanel.setSource(px, w, h));
+            }
+            main.postDelayed(this, simplePanel.hasSource() ? 5000 : 1200);
+        }
+    };
+
+    private void loadReference(Uri uri) {
+        worker.execute(() -> {
+            try {
+                android.graphics.ImageDecoder.Source src =
+                        android.graphics.ImageDecoder.createSource(getContentResolver(), uri);
+                android.graphics.Bitmap bm = android.graphics.ImageDecoder.decodeBitmap(src, (d, info, x) -> {
+                    d.setAllocator(android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE);
+                    int w = info.getSize().getWidth(), h = info.getSize().getHeight();
+                    float k = 320f / Math.max(w, h);
+                    if (k < 1) d.setTargetSize(Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k)));
+                });
+                if (bm.getConfig() != android.graphics.Bitmap.Config.ARGB_8888)
+                    bm = bm.copy(android.graphics.Bitmap.Config.ARGB_8888, false);
+                int w = bm.getWidth(), h = bm.getHeight();
+                int[] px = new int[w * h];
+                bm.getPixels(px, 0, w, 0, 0, w, h);
+                final android.graphics.Bitmap thumb = bm;
+                main.post(() -> simplePanel.setReference(px, thumb));
+            } catch (Exception e) {
+                main.post(() -> Toast.makeText(this, "Nie można wczytać obrazu: " + e.getMessage(),
+                        Toast.LENGTH_LONG).show());
+            }
+        });
+    }
+
     // ------------------------------------------------------------------ lifecycle
 
     @Override
@@ -755,11 +833,16 @@ public class CameraActivity extends ComponentActivity {
         super.onResume();
         glView.onResume();
         if (orientationListener.canDetectOrientation()) orientationListener.enable();
+        snapLoop = true;
+        main.removeCallbacks(snapTask);
+        main.postDelayed(snapTask, 1200);
     }
 
     @Override
     protected void onPause() {
         orientationListener.disable();
+        snapLoop = false;
+        main.removeCallbacks(snapTask);
         if (recording != null) recording.stop();
         if (provider != null) provider.unbindAll();
         camera = null;
@@ -775,5 +858,6 @@ public class CameraActivity extends ComponentActivity {
         if (transformer != null) transformer.cancel();
         worker.shutdown();
         lutWorker.shutdown();
+        simplePanel.release();
     }
 }

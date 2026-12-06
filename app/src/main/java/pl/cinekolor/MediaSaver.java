@@ -54,7 +54,8 @@ public final class MediaSaver {
     static List<Effect> videoEffects(Grade g) {
         List<Effect> list = new ArrayList<>();
         list.add(SingleColorLut.createFromCube(Grade.toMedia3Cube(g.buildLut(LUT_N), LUT_N)));
-        if (g.halation > 0.001f) list.add(new HalationEffect(g.halation, g.halationSize));
+        if (g.effectiveHalation() > 0.001f || g.grain > 0.001f)
+            list.add(new HalationEffect(g.effectiveHalation(), g.halationSize, g.grain));
         return list;
     }
 
@@ -83,7 +84,8 @@ public final class MediaSaver {
                 int[] px = new int[w * h];
                 bm.getPixels(px, 0, w, 0, 0, w, h);
                 Grade.applyLut(px, px, g.buildLut(LUT_N), LUT_N);
-                Halation.apply(px, w, h, g.halation, g.halationSize);
+                Halation.apply(px, w, h, g.effectiveHalation(), g.halationSize);
+                Grade.applyGrain(px, w, h, g.grain, System.nanoTime());
                 bm.setPixels(px, 0, w, 0, 0, w, h);
 
                 ContentResolver cr = ctx.getContentResolver();

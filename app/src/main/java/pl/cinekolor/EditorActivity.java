@@ -23,6 +23,7 @@ import android.provider.OpenableColumns;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -75,8 +76,11 @@ public class EditorActivity extends Activity {
     private static final int LUT_N = 33;
     private static final int PREVIEW_MAX = 1280;
 
-    private static final int TAB_STYLE = 0, TAB_LIGHT = 1, TAB_COLOR = 2, TAB_WHEEL = 3, TAB_PICK = 4, TAB_FX = 5;
-    private static final String[] TAB_NAMES = {"Style", "Światło", "Kolor", "Koło", "Wybierz kolor", "Efekty"};
+    private static final int TAB_STYLE = 0, TAB_LIGHT = 1, TAB_COLOR = 2, TAB_WHEEL = 3, TAB_PICK = 4, TAB_FX = 5, TAB_SIMPLE = 6;
+    private static final String[] TAB_NAMES = {"PRO: Style", "Światło", "Kolor", "Koło", "Wybierz kolor", "Efekty", "★ Prosty"};
+    private static final int[] TAB_ORDER = {TAB_SIMPLE, TAB_STYLE, TAB_LIGHT, TAB_COLOR, TAB_WHEEL, TAB_PICK, TAB_FX};
+    private static final int REQ_REF = 11;
+    private SimplePanel simplePanel;
 
     private Uri uri;
     private boolean video;
@@ -123,7 +127,19 @@ public class EditorActivity extends Activity {
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
         buildUi();
-        showTab(TAB_STYLE);
+        simplePanel = new SimplePanel(this, grade, new SimplePanel.Host() {
+            @Override public void onGradeChanged() { requestRender(); }
+            @Override public void onPickReference() {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("image/*");
+                startActivityForResult(i, REQ_REF);
+            }
+            @Override public void onOpenPro() { showTab(TAB_STYLE); }
+        });
+        simplePanel.presetIndex = sg instanceof Grade ? presetIndex : 0;
+        if (!(sg instanceof Grade)) simplePanel.selectPreset(1);
+        showTab(TAB_SIMPLE);
         load();
     }
 
@@ -239,9 +255,10 @@ public class EditorActivity extends Activity {
         hs.setHorizontalScrollBarEnabled(false);
         LinearLayout tabs = new LinearLayout(this);
         tabs.setPadding(dp(8), dp(8), dp(8), dp(4));
-        for (int i = 0; i < TAB_NAMES.length; i++) {
+        for (int i : TAB_ORDER) {
             final int idx = i;
             Button t = smallButton(TAB_NAMES[i], CARD);
+            t.setTag(i);
             t.setOnClickListener(v -> showTab(idx));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
             lp.rightMargin = dp(6);
@@ -376,6 +393,9 @@ public class EditorActivity extends Activity {
         ph = bm.getHeight();
         srcPixels = new int[pw * ph];
         bm.getPixels(srcPixels, 0, pw, 0, 0, pw, ph);
+        int[] wh = new int[2];
+        int[] small = SimplePanel.shrink(srcPixels, pw, ph, 200, wh);
+        simplePanel.setSource(small, wh[0], wh[1]);
         if (shown == null) preview.setImageBitmap(bm);
         busy.setVisibility(View.GONE);
         refreshPicks();
@@ -397,7 +417,8 @@ public class EditorActivity extends Activity {
             float[] lut = g.buildLut(LUT_N);
             int[] d = new int[src.length];
             Grade.applyLut(src, d, lut, LUT_N);
-            Halation.apply(d, w, h, g.halation, g.halationSize);
+            Halation.apply(d, w, h, g.effectiveHalation(), g.halationSize);
+            Grade.applyGrain(d, w, h, g.grain, 12345);
             Bitmap bm = Bitmap.createBitmap(d, w, h, Bitmap.Config.ARGB_8888);
             main.post(() -> {
                 if (isDestroyed()) return;
@@ -415,7 +436,8 @@ public class EditorActivity extends Activity {
         List<Effect> list = new ArrayList<>();
         float[] lut = g.buildLut(LUT_N);
         list.add(SingleColorLut.createFromCube(Grade.toMedia3Cube(lut, LUT_N)));
-        if (g.halation > 0.001f) list.add(new HalationEffect(g.halation, g.halationSize));
+        if (g.effectiveHalation() > 0.001f || g.grain > 0.001f)
+            list.add(new HalationEffect(g.effectiveHalation(), g.halationSize, g.grain));
         return list;
     }
 
@@ -511,11 +533,16 @@ public class EditorActivity extends Activity {
 
     private void showTab(int t) {
         tab = t;
-        for (int i = 0; i < tabButtons.size(); i++) {
-            tabButtons.get(i).setBackground(rounded(i == t ? ORANGE : CARD, 12));
+        for (Button b : tabButtons) {
+            b.setBackground(rounded(((Integer) b.getTag()) == t ? ORANGE : CARD, 12));
         }
         panel.removeAllViews();
         switch (t) {
+            case TAB_SIMPLE:
+                if (simplePanel.getParent() != null) ((ViewGroup) simplePanel.getParent()).removeView(simplePanel);
+                simplePanel.refreshAll();
+                panel.addView(simplePanel);
+                break;
             case TAB_STYLE: buildStyle(); break;
             case TAB_LIGHT:
                 hint("Jasność obrazu. Stuknij nazwę suwaka, żeby go wyzerować.");
@@ -752,6 +779,10 @@ public class EditorActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == REQ_REF && res == RESULT_OK && data != null && data.getData() != null) {
+            loadReference(data.getData());
+            return;
+        }
         if (req != REQ_LUT || res != RESULT_OK || data == null || data.getData() == null) return;
         final Uri lutUri = data.getData();
         worker.execute(() -> {
@@ -770,6 +801,31 @@ public class EditorActivity extends Activity {
                 });
             } catch (Exception e) {
                 main.post(() -> toast("To nie jest poprawny plik .cube: " + e.getMessage()));
+            }
+        });
+    }
+
+    private void loadReference(Uri u) {
+        worker.execute(() -> {
+            try {
+                ImageDecoder.Source src = ImageDecoder.createSource(getContentResolver(), u);
+                Bitmap bm = ImageDecoder.decodeBitmap(src, (d, info, x) -> {
+                    d.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                    int w = info.getSize().getWidth(), h = info.getSize().getHeight();
+                    float k = 320f / Math.max(w, h);
+                    if (k < 1) d.setTargetSize(Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k)));
+                });
+                bm = toArgb(bm);
+                int w = bm.getWidth(), h = bm.getHeight();
+                int[] px = new int[w * h];
+                bm.getPixels(px, 0, w, 0, 0, w, h);
+                final Bitmap thumb = bm;
+                main.post(() -> {
+                    simplePanel.setReference(px, thumb);
+                    showTab(TAB_SIMPLE);
+                });
+            } catch (Exception e) {
+                main.post(() -> toast("Nie można wczytać obrazu: " + e.getMessage()));
             }
         });
     }
@@ -812,7 +868,8 @@ public class EditorActivity extends Activity {
                 bm.getPixels(px, 0, w, 0, 0, w, h);
                 float[] lut = g.buildLut(LUT_N);
                 Grade.applyLut(px, px, lut, LUT_N);
-                Halation.apply(px, w, h, g.halation, g.halationSize);
+                Halation.apply(px, w, h, g.effectiveHalation(), g.halationSize);
+                Grade.applyGrain(px, w, h, g.grain, System.nanoTime());
                 bm.setPixels(px, 0, w, 0, 0, w, h);
 
                 ContentResolver cr = getContentResolver();
@@ -929,5 +986,6 @@ public class EditorActivity extends Activity {
             try { if (retriever != null) retriever.release(); } catch (Exception ignored) {}
         });
         worker.shutdown();
+        if (simplePanel != null) simplePanel.release();
     }
 }

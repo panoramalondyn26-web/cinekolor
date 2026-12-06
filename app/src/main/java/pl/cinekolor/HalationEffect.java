@@ -18,16 +18,18 @@ public final class HalationEffect implements GlEffect {
 
     private final float amount;
     private final float size;
+    private final float grain;
 
-    public HalationEffect(float amount, float size) {
+    public HalationEffect(float amount, float size, float grain) {
         this.amount = amount;
         this.size = size;
+        this.grain = grain;
     }
 
     @Override
     public GlShaderProgram toGlShaderProgram(Context context, boolean useHdr)
             throws VideoFrameProcessingException {
-        return new Program(useHdr, amount, size);
+        return new Program(useHdr, amount, size, grain);
     }
 
     private static final String VERTEX =
@@ -40,18 +42,29 @@ public final class HalationEffect implements GlEffect {
 
     // 1 centre + 3 rings x 12 taps, weighted like a gaussian
     private static final String FRAGMENT =
-            "precision mediump float;\n"
+            "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+            + "precision highp float;\n"
+            + "#else\n"
+            + "precision mediump float;\n"
+            + "#endif\n"
             + "uniform sampler2D uTexSampler;\n"
             + "uniform vec2 uRadius;\n"      // glow radius in texture coords (x, y)
             + "uniform float uAmount;\n"
+            + "uniform float uGrain;\n"
+            + "uniform float uTime;\n"
             + "varying vec2 vTexSamplingCoord;\n"
             + "float bright(vec2 uv) {\n"
             + "  vec3 c = texture2D(uTexSampler, uv).rgb;\n"
             + "  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));\n"
             + "  return smoothstep(" + Halation.THRESHOLD + ", " + Halation.THRESHOLD_HI + ", l);\n"
             + "}\n"
+            + "float hash(vec2 p) {\n"
+            + "  return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);\n"
+            + "}\n"
             + "void main() {\n"
             + "  vec4 base = texture2D(uTexSampler, vTexSamplingCoord);\n"
+            + "  vec3 outc = base.rgb;\n"
+            + "  if (uAmount > 0.001) {\n"
             + "  float sum = bright(vTexSamplingCoord);\n"
             + "  float wsum = 1.0;\n"
             + "  for (int ring = 1; ring <= 4; ring++) {\n"
@@ -66,7 +79,14 @@ public final class HalationEffect implements GlEffect {
             + "  }\n"
             + "  float g = clamp(sum / wsum * uAmount, 0.0, 1.0);\n"
             + "  vec3 glow = g * vec3(" + Halation.COLOR[0] + ", " + Halation.COLOR[1] + ", " + Halation.COLOR[2] + ");\n"
-            + "  vec3 outc = base.rgb + (1.0 - base.rgb) * glow;\n"
+            + "  outc = outc + (1.0 - outc) * glow;\n"
+            + "  }\n"
+            + "  if (uGrain > 0.001) {\n"
+            + "    vec2 q = gl_FragCoord.xy + vec2(uTime * 37.0, uTime * 17.0);\n"
+            + "    float n = (hash(q) + hash(q + vec2(5.3, 9.1)) - 1.0) * 2.45;\n"
+            + "    float l = dot(outc, vec3(0.2126, 0.7152, 0.0722));\n"
+            + "    outc = clamp(outc + n * uGrain * (0.35 + 2.6 * l * (1.0 - l)), 0.0, 1.0);\n"
+            + "  }\n"
             + "  gl_FragColor = vec4(outc, base.a);\n"
             + "}\n";
 
@@ -74,11 +94,13 @@ public final class HalationEffect implements GlEffect {
         private final GlProgram glProgram;
         private final float amount;
         private final float size;
+        private final float grain;
 
-        Program(boolean useHdr, float amount, float size) throws VideoFrameProcessingException {
+        Program(boolean useHdr, float amount, float size, float grain) throws VideoFrameProcessingException {
             super(/* useHighPrecisionColorComponents= */ useHdr, /* texturePoolCapacity= */ 1);
             this.amount = amount;
             this.size = size;
+            this.grain = grain;
             try {
                 glProgram = new GlProgram(VERTEX, FRAGMENT);
             } catch (GlUtil.GlException e) {
@@ -97,6 +119,7 @@ public final class HalationEffect implements GlEffect {
             glProgram.setFloatsUniform("uRadius", new float[] {rPx / inputWidth, rPx / inputHeight});
             // photo version averages over a larger area, so boost a bit here
             glProgram.setFloatUniform("uAmount", amount * Halation.GAIN);
+            glProgram.setFloatUniform("uGrain", grain * Grade.GRAIN_AMP);
             return new Size(inputWidth, inputHeight);
         }
 
@@ -106,6 +129,7 @@ public final class HalationEffect implements GlEffect {
             try {
                 glProgram.use();
                 glProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, /* texUnitIndex= */ 0);
+                glProgram.setFloatUniform("uTime", (float) ((presentationTimeUs / 1000L) % 997L));
                 glProgram.bindAttributesAndUniforms();
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, /* first= */ 0, /* count= */ 4);
             } catch (GlUtil.GlException e) {
